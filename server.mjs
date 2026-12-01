@@ -12,9 +12,42 @@ function json(response, status, body) {
 async function handleTriage(request, response) {
   const chunks = [];
   for await (const chunk of request) chunks.push(chunk);
-  const { text } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  const result = JSON.parse(await classify(text));
-  return json(response, 200, { status: "ready", ...result });
+
+  let text;
+  try {
+    text = JSON.parse(Buffer.concat(chunks).toString("utf8"))?.text;
+  } catch {
+    return json(response, 400, { status: "invalid_input" });
+  }
+
+  if (typeof text !== "string" || !text.trim()) {
+    return json(response, 400, { status: "invalid_input" });
+  }
+
+  try {
+    const raw = await classify(text.trim(), { signal: AbortSignal.timeout(300) });
+    const result = JSON.parse(raw);
+
+    if (
+      ["delivery", "pricing", "other"].includes(result?.topic) &&
+      typeof result.draft === "string" &&
+      result.draft.trim()
+    ) {
+      return json(response, 200, {
+        status: "ready",
+        topic: result.topic,
+        draft: result.draft.trim(),
+      });
+    }
+  } catch {
+    // Ошибка имитатора, таймаут и битый JSON требуют ручного разбора.
+  }
+
+  return json(response, 200, {
+    status: "manual_review",
+    topic: null,
+    draft: null,
+  });
 }
 
 createServer(async (request, response) => {
@@ -31,4 +64,6 @@ createServer(async (request, response) => {
   } catch {
     json(response, 500, { status: "server_error" });
   }
-}).listen(Number(process.env.PORT || 3000), "127.0.0.1");
+}).listen(Number(process.env.PORT || 3000), "127.0.0.1", function () {
+  console.log(`http://127.0.0.1:${this.address().port}`);
+});
